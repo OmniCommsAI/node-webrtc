@@ -47,23 +47,8 @@ jobs:
             libglib2.0-dev libgtk-3-dev libpulse-dev libasound2-dev \
             llvm lld clang
 
-      # libwebrtc M98's build scripts import `pkg_resources` (build/mac_toolchain.py,
-      # run even on Linux), and the configure step died with
-      # "ModuleNotFoundError: No module named 'pkg_resources'". The runner image
-      # has a setuptools (Debian's, in /usr/lib/python3/dist-packages) but not
-      # that module, which Debian ships as a separate package the image no
-      # longer includes. So a plain `pip install setuptools` answers "already
-      # satisfied" and installs nothing: --ignore-installed puts a whole
-      # setuptools, pkg_resources included, in the user's site, for the runner's
-      # own python3 (the interpreter gn runs those scripts with). Below 81,
-      # because setuptools has since dropped the module. The last line fails
-      # this step in seconds if it is still missing, rather than the build
-      # minutes later.
-      - name: Provide pkg_resources for libwebrtc's build scripts
-        run: |
-          python3 -c "import pkg_resources" 2>/dev/null || python3 -m pip install --user --break-system-packages --ignore-installed 'setuptools<81'
-          python3 -c "import sys, pkg_resources; print(sys.version); print(pkg_resources.__file__)"
-
+      # (libwebrtc's build scripts need Python's `pkg_resources`; it is provided
+      # in scripts/configure-webrtc.sh, for the interpreter that runs them.)
       - name: Install npm dependencies
         run: npm install --ignore-scripts
 
@@ -135,14 +120,6 @@ jobs:
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-15 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-15 100
 
-      # Same reason, and the same step, as in build-linux-x64: libwebrtc M98's
-      # build scripts import `pkg_resources`, which the image's own setuptools
-      # does not include.
-      - name: Provide pkg_resources for libwebrtc's build scripts
-        run: |
-          python3 -c "import pkg_resources" 2>/dev/null || python3 -m pip install --user --break-system-packages --ignore-installed 'setuptools<81'
-          python3 -c "import sys, pkg_resources; print(sys.version); print(pkg_resources.__file__)"
-
       # depot_tools and the libwebrtc source tree bundle x64-only `gn` binaries
       # at buildtools/linux64/gn. On ARM64 runners these cause "Exec format error".
       # We download a native ARM64 gn and replace the x64 binaries in-place after
@@ -213,13 +190,6 @@ jobs:
       # macOS runners have 14GB RAM — no swap needed.
       - name: Install build dependencies
         run: brew install ninja cmake
-
-      # libwebrtc M98's build scripts import `pkg_resources` (see build-linux-x64).
-      # On macOS build/mac_toolchain.py really runs, so the module must be there.
-      # Whether this image's python3 still has it is not known, so it is
-      # installed only when the import fails.
-      - name: Provide pkg_resources for libwebrtc's build scripts
-        run: python3 -c "import pkg_resources" 2>/dev/null || python3 -m pip install --user --break-system-packages --ignore-installed 'setuptools<81'
 
       - name: Install npm dependencies
         run: npm install --ignore-scripts
