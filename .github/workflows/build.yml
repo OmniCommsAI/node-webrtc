@@ -43,6 +43,15 @@ jobs:
             libglib2.0-dev libgtk-3-dev libpulse-dev libasound2-dev \
             llvm lld clang
 
+      # libwebrtc M98's build scripts import `pkg_resources` (build/mac_toolchain.py,
+      # run even on Linux). setuptools dropped that module, and the runner image
+      # no longer carries it, so the configure step died with
+      # "ModuleNotFoundError: No module named 'pkg_resources'". setuptools below
+      # 81 still ships it; installed for the runner's own python3, which is the
+      # interpreter gn runs those scripts with.
+      - name: Provide pkg_resources for libwebrtc's build scripts
+        run: python3 -m pip install --user --break-system-packages 'setuptools<81'
+
       - name: Install npm dependencies
         run: npm install --ignore-scripts
 
@@ -59,6 +68,15 @@ jobs:
 
       - name: Copy to prebuilds
         run: cp build-linux-x64/Release/wrtc.node prebuilds/linux-x64/wrtc.node
+
+      # The binary is tested before it is committed. lib/binding.js loads
+      # prebuilds/<platform>/wrtc.node first, so this runs the file just copied,
+      # not the one checked out. This is the binary the gateway ships: one whose
+      # audio source does not keep a track's timeline in step with the clock
+      # (silence through a pause, and from the first listener) is not published.
+      - name: Test the audio source
+        timeout-minutes: 5
+        run: node --expose-gc test/rtcaudiosource.js
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -104,6 +122,11 @@ jobs:
             llvm lld clang-15
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-15 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-15 100
+
+      # Same reason as in build-linux-x64: libwebrtc M98's build scripts import
+      # `pkg_resources`, which only setuptools below 81 still ships.
+      - name: Provide pkg_resources for libwebrtc's build scripts
+        run: python3 -m pip install --user --break-system-packages 'setuptools<81'
 
       # depot_tools and the libwebrtc source tree bundle x64-only `gn` binaries
       # at buildtools/linux64/gn. On ARM64 runners these cause "Exec format error".
@@ -154,10 +177,15 @@ jobs:
 
   build-darwin-arm64:
 
-    # Pin to macos-14 (Xcode 15.x). macos-latest resolves to macOS 15 with
-    # Xcode 16.4 whose SDK headers are incompatible with the bundled M98-era
-    # clang in libwebrtc (NSUInteger/NSInteger type errors).
-    runs-on: macos-14
+    # macos-15 (Xcode 16.x), the oldest macOS image GitHub still offers: the
+    # macos-14 image this was pinned to (Xcode 15.x) was withdrawn, and the job
+    # ended at once with "The configuration 'macos-14-arm64-us-default' is not
+    # supported". The pin existed because Xcode 16.4's SDK headers are
+    # incompatible with the bundled M98-era clang in libwebrtc
+    # (NSUInteger/NSInteger type errors); the steps below build with the system
+    # Apple clang instead of the bundled one, so this is a best-effort try, not
+    # a known-good configuration.
+    runs-on: macos-15
     timeout-minutes: 180
 
     steps:
@@ -170,6 +198,13 @@ jobs:
       # macOS runners have 14GB RAM — no swap needed.
       - name: Install build dependencies
         run: brew install ninja cmake
+
+      # libwebrtc M98's build scripts import `pkg_resources` (see build-linux-x64).
+      # On macOS build/mac_toolchain.py really runs, so the module must be there.
+      # Whether this image's python3 still has it is not known, so it is
+      # installed only when the import fails.
+      - name: Provide pkg_resources for libwebrtc's build scripts
+        run: python3 -c "import pkg_resources" 2>/dev/null || python3 -m pip install --user --break-system-packages 'setuptools<81'
 
       - name: Install npm dependencies
         run: npm install --ignore-scripts
@@ -221,7 +256,12 @@ jobs:
 
   build-win32-x64:
 
-    runs-on: windows-latest
+    # Pin to windows-2022 (Visual Studio 2022). windows-latest is now Windows
+    # Server 2025 with Visual Studio 2026, whose standard library refuses the
+    # M98-era clang-cl that libwebrtc bundles ("error STL1000: Unexpected
+    # compiler version, expected Clang 22 or newer" on the first abseil file).
+    # GYP_MSVS_VERSION below already names 2022.
+    runs-on: windows-2022
     timeout-minutes: 180
 
     steps:
