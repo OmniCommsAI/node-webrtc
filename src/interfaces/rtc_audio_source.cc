@@ -199,6 +199,22 @@ void RTCAudioTrackSource::StartDrainThread() {
 void RTCAudioTrackSource::DrainLoop() {
   int64_t time_us = rtc::TimeMicros();
 
+  // ── Silence for empty ticks ───────────────────────────────────────────────
+  //
+  // What: One zeroed 10ms frame, plus the format of the last real frame
+  //       delivered (the RingFrame defaults, 48kHz mono 16-bit, until one is).
+  //
+  // Why:  A tick with nothing queued must still hand the sinks 10ms of audio,
+  //       exactly as a microphone does in a quiet room. WebRTC advances a
+  //       track's RTP timestamp by the frames it is given and by nothing
+  //       else, so a tick that delivers nothing removes 10ms from the track's
+  //       timeline. Every pause between utterances then vanishes, and a
+  //       recording of the track is shorter than the call and out of sync
+  //       with the other participants. Reusing the last real frame's format
+  //       keeps the encoder from being reconfigured between speech and pauses.
+  static const int16_t kSilence[kMaxFrameSamples] = {};
+  RingFrame silence_format;
+
   while (!stop_drain_.load(std::memory_order_acquire)) {
     // Advance the absolute target time by one 10ms frame interval
     time_us += kDrainFrameLengthUs;
@@ -210,6 +226,12 @@ void RTCAudioTrackSource::DrainLoop() {
     if (rp < wp) {
       // Frame available — read and deliver to sinks
       const RingFrame &frame = ring_buffer_[rp % kRingCapacity];
+
+      // Remember its format for the silence that fills the next pause
+      silence_format.bits_per_sample = frame.bits_per_sample;
+      silence_format.sample_rate = frame.sample_rate;
+      silence_format.channel_count = frame.channel_count;
+      silence_format.num_frames = frame.num_frames;
 
       {
         std::shared_lock<std::shared_mutex> lock{_sinks_mutex};
@@ -269,10 +291,16 @@ void RTCAudioTrackSource::DrainLoop() {
           }
         }
       }
+    } else {
+      // Ring buffer empty (a pause in the speech, or the queue was cleared):
+      // deliver silence so the track's timeline keeps pace with the clock.
+      std::shared_lock<std::shared_mutex> lock{_sinks_mutex};
+      for (auto sink : _sinks) {
+        sink->OnData(kSilence, silence_format.bits_per_sample,
+                     silence_format.sample_rate, silence_format.channel_count,
+                     silence_format.num_frames);
+      }
     }
-    // else: ring buffer empty — underrun. No audio to deliver this tick.
-    // This is normal during call setup or brief pauses in TTS output.
-    // Sinks simply don't receive a frame this tick — WebRTC handles the gap.
 
     // Sleep until the next 10ms boundary
     int64_t time_left_us = time_us - rtc::TimeMicros();

@@ -160,9 +160,22 @@ public:
    */
   size_t QueuedFrames() const;
 
+  /**
+   * What: Register a sink and make sure the drain thread is running.
+   *
+   * Why:  The track is live from its first listener, not from its first
+   *       frame of sound. Starting the drain here means the sinks get silence
+   *       until JS pushes audio, so the track's timeline begins when the
+   *       track does. Starting on the first push instead (as before) began a
+   *       recording of the track at its first sound, shifting it earlier
+   *       against the other participants by however long it stayed quiet.
+   */
   void AddSink(webrtc::AudioTrackSinkInterface *sink) override {
-    std::unique_lock<std::shared_mutex> lock{_sinks_mutex};
-    _sinks.push_back(sink);
+    {
+      std::unique_lock<std::shared_mutex> lock{_sinks_mutex};
+      _sinks.push_back(sink);
+    }
+    EnsureDrainThread();
   }
 
   void RemoveSink(webrtc::AudioTrackSinkInterface *sink) override {
@@ -254,20 +267,22 @@ private:
   /** Signal to stop the drain thread during destruction. */
   std::atomic<bool> stop_drain_{false};
 
-  /** Whether the drain thread has been started. Lazily initialized on first PushData. */
+  /** Whether the drain thread has been started (by the first sink, or the first push). */
   std::atomic<bool> drain_started_{false};
 
   /** The dedicated drain thread — reads ring buffer at 10ms intervals. */
   std::unique_ptr<rtc::PlatformThread> drain_thread_;
 
-  /** Start the drain thread (called once, lazily from PushData). */
+  /** Start the drain thread (called once, through EnsureDrainThread). */
   void StartDrainThread();
 
   /**
    * What: Ensure the drain thread is running, starting it if needed.
    *
-   * Why:  Both PushData and TryPushData need to lazily start the drain thread.
-   *       Extracted to avoid duplicating the compare_exchange logic.
+   * Why:  AddSink starts it so the track carries silence from its first
+   *       listener; PushData and TryPushData start it too, for a source that
+   *       is pushed to before anything listens. Extracted to avoid
+   *       duplicating the compare_exchange logic. Safe from any thread.
    */
   void EnsureDrainThread();
 
@@ -284,6 +299,12 @@ private:
    *       Uses absolute time tracking with drift compensation (same technique
    *       as ProcessAudio in BufferedAudioDeviceModule). If the thread falls
    *       behind by more than 50ms, it resets rather than bursting.
+   *
+   *       A tick that finds the ring buffer empty delivers 10ms of silence in
+   *       the last real frame's format. WebRTC advances the track's RTP
+   *       timestamp only by the frames it is given, so delivering nothing
+   *       would erase every pause from the track's timeline and leave a
+   *       recording of it shorter than the call.
    *
    *       After consuming each frame, checks for:
    *       1. Pending captureFrame() promises — pushes their frame data and

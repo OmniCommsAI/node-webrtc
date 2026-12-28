@@ -121,6 +121,12 @@ dictionary RTCAudioData {
  * Calling `onData` with RTCAudioData pushes a new audio samples to every
    non-stopped local audio MediaStreamTrack created with `createTrack`.
  * RTCAudioData should represent 10 ms worth of 16-bit audio samples.
+ * Pushed audio is queued and delivered one 10 ms frame at a time. From the
+   moment a track has a listener (a sender or an RTCAudioSink), every 10 ms
+   with nothing queued is delivered as silence, in the format of the last audio
+   pushed (48 kHz mono before any is). The track's timeline therefore keeps
+   pace with the clock, as a microphone's does: a recording of the track is as
+   long as the track was live, pauses included.
 
 ### RTCAudioSink
 
