@@ -15,7 +15,11 @@ permissions:
 
 jobs:
   build-linux-x64:
-    runs-on: ubuntu-latest
+    # Pin to ubuntu-24.04, the image the binary in use was built on (March
+    # 2026, when it was ubuntu-latest) and the one build-linux-arm64 pins.
+    # ubuntu-latest is now 26.04: a binary linked there asks for that image's
+    # newer C library, which the image the gateway runs in may not have.
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
 
     steps:
@@ -44,13 +48,21 @@ jobs:
             llvm lld clang
 
       # libwebrtc M98's build scripts import `pkg_resources` (build/mac_toolchain.py,
-      # run even on Linux). setuptools dropped that module, and the runner image
-      # no longer carries it, so the configure step died with
-      # "ModuleNotFoundError: No module named 'pkg_resources'". setuptools below
-      # 81 still ships it; installed for the runner's own python3, which is the
-      # interpreter gn runs those scripts with.
+      # run even on Linux), and the configure step died with
+      # "ModuleNotFoundError: No module named 'pkg_resources'". The runner image
+      # has a setuptools (Debian's, in /usr/lib/python3/dist-packages) but not
+      # that module, which Debian ships as a separate package the image no
+      # longer includes. So a plain `pip install setuptools` answers "already
+      # satisfied" and installs nothing: --ignore-installed puts a whole
+      # setuptools, pkg_resources included, in the user's site, for the runner's
+      # own python3 (the interpreter gn runs those scripts with). Below 81,
+      # because setuptools has since dropped the module. The last line fails
+      # this step in seconds if it is still missing, rather than the build
+      # minutes later.
       - name: Provide pkg_resources for libwebrtc's build scripts
-        run: python3 -m pip install --user --break-system-packages 'setuptools<81'
+        run: |
+          python3 -c "import pkg_resources" 2>/dev/null || python3 -m pip install --user --break-system-packages --ignore-installed 'setuptools<81'
+          python3 -c "import sys, pkg_resources; print(sys.version); print(pkg_resources.__file__)"
 
       - name: Install npm dependencies
         run: npm install --ignore-scripts
@@ -123,10 +135,13 @@ jobs:
           sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-15 100
           sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-15 100
 
-      # Same reason as in build-linux-x64: libwebrtc M98's build scripts import
-      # `pkg_resources`, which only setuptools below 81 still ships.
+      # Same reason, and the same step, as in build-linux-x64: libwebrtc M98's
+      # build scripts import `pkg_resources`, which the image's own setuptools
+      # does not include.
       - name: Provide pkg_resources for libwebrtc's build scripts
-        run: python3 -m pip install --user --break-system-packages 'setuptools<81'
+        run: |
+          python3 -c "import pkg_resources" 2>/dev/null || python3 -m pip install --user --break-system-packages --ignore-installed 'setuptools<81'
+          python3 -c "import sys, pkg_resources; print(sys.version); print(pkg_resources.__file__)"
 
       # depot_tools and the libwebrtc source tree bundle x64-only `gn` binaries
       # at buildtools/linux64/gn. On ARM64 runners these cause "Exec format error".
@@ -204,7 +219,7 @@ jobs:
       # Whether this image's python3 still has it is not known, so it is
       # installed only when the import fails.
       - name: Provide pkg_resources for libwebrtc's build scripts
-        run: python3 -c "import pkg_resources" 2>/dev/null || python3 -m pip install --user --break-system-packages 'setuptools<81'
+        run: python3 -c "import pkg_resources" 2>/dev/null || python3 -m pip install --user --break-system-packages --ignore-installed 'setuptools<81'
 
       - name: Install npm dependencies
         run: npm install --ignore-scripts
